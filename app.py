@@ -72,10 +72,9 @@ def clear_audit_runs():
 
 def extract_json(text: str) -> dict:
     clean = text.strip()
-    if clean.startswith("
-```"):
-        clean = clean.split("\n", 1)[1].rsplit("
-```", 1)[0].strip()
+    fence = "`" * 3
+    if clean.startswith(fence):
+        clean = clean.split("\n", 1)[-1].rsplit(fence, 1)[0].strip()
     start = clean.find("{")
     end = clean.rfind("}")
     if start != -1 and end != -1 and end > start:
@@ -157,7 +156,11 @@ with tab1:
         raw_feedback = "\n".join(df_in.iloc[:, 0].astype(str).tolist())
         st.success(f"Loaded {len(df_in)} non-empty feedback rows from CSV.")
     else:
-        raw_feedback = st.text_area("Paste raw app reviews, Zendesk tickets, or interview notes:", default_feedback, height=175)
+        raw_feedback = st.text_area(
+            "Paste raw app reviews, Zendesk tickets, or interview notes:",
+            default_feedback,
+            height=175,
+        )
 
     if st.button("Prioritize Roadmap with RICE", type="primary"):
         with st.spinner("Clustering themes, deduplicating rants, and computing RICE..."):
@@ -176,49 +179,47 @@ with tab1:
                 data = extract_json(raw_out)
                 rows = []
                 for t in data.get("themes", []):
+                    reach = int(t.get("reach_1_to_10", 5))
+                    impact = float(t.get("impact_0_25_to_3", 1.0))
+                    conf = int(t.get("confidence_pct", 80))
                     effort = max(float(t.get("effort_weeks", 1.0)), 0.25)
-                    rice = round(
-                        (
-                            float(t["reach_1_to_10"])
-                            * float(t["impact_0_25_to_3"])
-                            * (float(t["confidence_pct"]) / 100.0)
-                        )
-                        / effort,
-                        2,
-                    )
+                    rice = round((reach * impact * (conf / 100.0)) / effort, 2)
                     rows.append({
-                        "Theme": t["theme"],
+                        "Theme": t.get("theme", "Untitled Theme"),
                         "RICE Score": rice,
-                        "Reach (1-10)": int(t["reach_1_to_10"]),
-                        "Impact (0.25-3x)": float(t["impact_0_25_to_3"]),
-                        "Confidence %": int(t["confidence_pct"]),
+                        "Reach (1-10)": reach,
+                        "Impact (0.25-3x)": impact,
+                        "Confidence %": conf,
                         "Effort (wks)": effort,
-                        "Customer Quote Evidence": t["exact_quote"],
+                        "Customer Quote Evidence": t.get("exact_quote", ""),
                         "Hygiene / Sarcasm Note": t.get("edge_case_note", ""),
                     })
 
-                out_df = pd.DataFrame(rows).sort_values("RICE Score", ascending=False).reset_index(drop=True)
-                top_score = out_df["RICE Score"].max() if not out_df.empty else 0
-                avg_conf = round(out_df["Confidence %"].mean(), 1) if not out_df.empty else 0
+                if not rows:
+                    st.warning("No actionable feedback themes were extracted from the input.")
+                else:
+                    out_df = pd.DataFrame(rows).sort_values("RICE Score", ascending=False).reset_index(drop=True)
+                    top_score = out_df["RICE Score"].max()
+                    avg_conf = round(out_df["Confidence %"].mean(), 1)
 
-                render_kpi_grid([
-                    {"label": "Deduplicated Themes", "value": str(len(out_df)), "sub": "Clustered from raw input"},
-                    {"label": "Top RICE Score", "value": f"{top_score:.2f}", "sub": out_df.iloc[0]["Theme"] if not out_df.empty else "-"},
-                    {"label": "Mean Confidence", "value": f"{avg_conf}%", "sub": "Evidence-backed quotes"},
-                    {"label": "Inference Telemetry", "value": f"{latency} ms", "sub": provider},
-                ])
+                    render_kpi_grid([
+                        {"label": "Deduplicated Themes", "value": str(len(out_df)), "sub": "Clustered from raw input"},
+                        {"label": "Top RICE Score", "value": f"{top_score:.2f}", "sub": out_df.iloc[0]["Theme"]},
+                        {"label": "Mean Confidence", "value": f"{avg_conf}%", "sub": "Evidence-backed quotes"},
+                        {"label": "Inference Telemetry", "value": f"{latency} ms", "sub": provider},
+                    ])
 
-                if data.get("skipped_rows_note"):
-                    st.info(f"**Data Hygiene Report:** {data['skipped_rows_note']}")
+                    if data.get("skipped_rows_note"):
+                        st.info(f"**Data Hygiene Report:** {data['skipped_rows_note']}")
 
-                st.dataframe(out_df, use_container_width=True)
-                st.download_button(
-                    "Download Prioritized RICE Roadmap (CSV)",
-                    out_df.to_csv(index=False).encode("utf-8"),
-                    file_name="rice_prioritized_roadmap.csv",
-                    mime="text/csv",
-                )
-                log_audit_run("RICE Triage", provider, latency, f"{len(out_df)} themes • Top RICE {top_score:.2f}")
+                    st.dataframe(out_df, use_container_width=True)
+                    st.download_button(
+                        "Download Prioritized RICE Roadmap (CSV)",
+                        out_df.to_csv(index=False).encode("utf-8"),
+                        file_name="rice_prioritized_roadmap.csv",
+                        mime="text/csv",
+                    )
+                    log_audit_run("RICE Triage", provider, latency, f"{len(out_df)} themes • Top RICE {top_score:.2f}")
             except Exception as e:
                 st.error(f"Triage failed: {e}")
 
@@ -240,7 +241,9 @@ with tab2:
         )
         target_user = st.text_input("Target User Persona:", "Tier-1 SaaS support agents handling 60+ tickets/day")
     with c2:
-        p95_budget_ms = st.number_input("Target p95 Latency Ceiling (ms):", min_value=200, max_value=15000, value=1800, step=100)
+        p95_budget_ms = st.number_input(
+            "Target p95 Latency Ceiling (ms):", min_value=200, max_value=15000, value=1800, step=100
+        )
         risk_tier = st.selectbox(
             "Human-in-the-Loop Governance Tier:",
             [
@@ -348,52 +351,55 @@ with tab3:
     ship_threshold = st.slider("Minimum Pass-Rate Ship Threshold (%):", min_value=70, max_value=100, value=90, step=5)
 
     if st.button("Run Side-by-Side Prompt Regression", type="primary"):
-        results = []
-        bar = st.progress(0)
-        last_prov = "Multi-Provider"
-        for idx, case in enumerate(GOLDEN_SET):
-            out_a, lat_a, prov_a = call_llm_with_failover(case["input"], prompt_a, temperature=0.0)
-            out_b, lat_b, prov_b = call_llm_with_failover(case["input"], prompt_b, temperature=0.0)
-            last_prov = prov_b
-            clean_a = out_a.strip().rstrip(".").strip('"')
-            clean_b = out_b.strip().rstrip(".").strip('"')
-            results.append({
-                "Ticket Input": case["input"],
-                "Expected": case["expected"],
-                "Prompt A": clean_a,
-                "A Pass": clean_a.lower() == case["expected"].lower(),
-                "A (ms)": lat_a,
-                "Prompt B": clean_b,
-                "B Pass": clean_b.lower() == case["expected"].lower(),
-                "B (ms)": lat_b,
-                "Provider": prov_b,
-            })
-            bar.progress((idx + 1) / len(GOLDEN_SET))
+        try:
+            results = []
+            bar = st.progress(0)
+            last_prov = "Multi-Provider"
+            for idx, case in enumerate(GOLDEN_SET):
+                out_a, lat_a, prov_a = call_llm_with_failover(case["input"], prompt_a, temperature=0.0)
+                out_b, lat_b, prov_b = call_llm_with_failover(case["input"], prompt_b, temperature=0.0)
+                last_prov = prov_b
+                clean_a = out_a.strip().rstrip(".").strip('"')
+                clean_b = out_b.strip().rstrip(".").strip('"')
+                results.append({
+                    "Ticket Input": case["input"],
+                    "Expected": case["expected"],
+                    "Prompt A": clean_a,
+                    "A Pass": clean_a.lower() == case["expected"].lower(),
+                    "A (ms)": lat_a,
+                    "Prompt B": clean_b,
+                    "B Pass": clean_b.lower() == case["expected"].lower(),
+                    "B (ms)": lat_b,
+                    "Provider": prov_b,
+                })
+                bar.progress((idx + 1) / len(GOLDEN_SET))
 
-        res_df = pd.DataFrame(results)
-        pass_a = round(res_df["A Pass"].mean() * 100, 1)
-        pass_b = round(res_df["B Pass"].mean() * 100, 1)
-        lat_avg_a = round(res_df["A (ms)"].mean())
-        lat_avg_b = round(res_df["B (ms)"].mean())
-        ship_decision = "SHIP READY" if pass_b >= ship_threshold else "HOLD — BELOW GATE"
+            res_df = pd.DataFrame(results)
+            pass_a = round(res_df["A Pass"].mean() * 100, 1)
+            pass_b = round(res_df["B Pass"].mean() * 100, 1)
+            lat_avg_a = round(res_df["A (ms)"].mean())
+            lat_avg_b = round(res_df["B (ms)"].mean())
+            ship_decision = "SHIP READY" if pass_b >= ship_threshold else "HOLD — BELOW GATE"
 
-        render_kpi_grid([
-            {"label": "Prompt A Pass Rate", "value": f"{pass_a}%", "sub": f"Avg {lat_avg_a} ms"},
-            {"label": "Prompt B Pass Rate", "value": f"{pass_b}%", "sub": f"Delta {pass_b - pass_a:+.1f}% vs Baseline"},
-            {"label": "Prompt B Avg Latency", "value": f"{lat_avg_b} ms", "sub": last_prov},
-            {"label": f"Release Gate ({ship_threshold}%)", "value": ship_decision, "sub": "Automated Ship Verdict"},
-        ])
+            render_kpi_grid([
+                {"label": "Prompt A Pass Rate", "value": f"{pass_a}%", "sub": f"Avg {lat_avg_a} ms"},
+                {"label": "Prompt B Pass Rate", "value": f"{pass_b}%", "sub": f"Delta {pass_b - pass_a:+.1f}% vs Baseline"},
+                {"label": "Prompt B Avg Latency", "value": f"{lat_avg_b} ms", "sub": last_prov},
+                {"label": f"Release Gate ({ship_threshold}%)", "value": ship_decision, "sub": "Automated Ship Verdict"},
+            ])
 
-        st.dataframe(res_df, use_container_width=True)
+            st.dataframe(res_df, use_container_width=True)
 
-        misses = res_df[~res_df["B Pass"]]
-        if not misses.empty:
-            st.warning(f"Failure Mode Inspector: Prompt B missed {len(misses)} test case(s). Review before shipping:")
-            st.dataframe(misses[["Ticket Input", "Expected", "Prompt B"]], use_container_width=True)
-        else:
-            st.success("Candidate Prompt B achieved 100% accuracy across happy-path and sarcastic edge cases.")
+            misses = res_df[~res_df["B Pass"]]
+            if not misses.empty:
+                st.warning(f"Failure Mode Inspector: Prompt B missed {len(misses)} test case(s). Review before shipping:")
+                st.dataframe(misses[["Ticket Input", "Expected", "Prompt B"]], use_container_width=True)
+            else:
+                st.success("Candidate Prompt B passed every golden test case, including sarcastic bug reports.")
 
-        log_audit_run("Prompt Regression", last_prov, lat_avg_b, f"A: {pass_a}% vs B: {pass_b}% ({ship_decision})")
+            log_audit_run("Prompt Regression", last_prov, lat_avg_b, f"A: {pass_a}% vs B: {pass_b}% ({ship_decision})")
+        except Exception as e:
+            st.error(f"Regression benchmark failed: {e}")
 
 # ==========================================================
 # TAB 4: TELEMETRY AUDIT LOG & PRE-LAUNCH CHECKLIST
@@ -413,9 +419,25 @@ with tab4:
             st.rerun()
 
     st.markdown("#### Pre-Launch Production Verification (Playbook Section 4.2)")
-    st.checkbox("Secrets Hygiene: Zero hardcoded API keys in GitHub; loaded strictly via server-side Secrets.", value=True, disabled=True)
-    st.checkbox("Zero-SDK Resilience: Pure HTTPS REST failover across Gemini, Hugging Face, and OpenRouter.", value=True, disabled=True)
-    st.checkbox("Anti-Slop UI & Accessibility: Tabular numerals, WCAG AA contrast, and visible focus outlines.", value=True, disabled=True)
-    st.checkbox("User Data Rights: Self-serve local telemetry deletion available in one click.", value=True, disabled=True)
+    st.checkbox(
+        "Secrets Hygiene: API keys stored via server-side Secrets rather than source control.",
+        value=True,
+        disabled=True,
+    )
+    st.checkbox(
+        "Zero-SDK Resilience: Pure HTTPS REST failover across Gemini, Hugging Face, and OpenRouter.",
+        value=True,
+        disabled=True,
+    )
+    st.checkbox(
+        "Anti-Slop UI & Accessibility: Tabular numerals, WCAG AA contrast, and visible focus outlines.",
+        value=True,
+        disabled=True,
+    )
+    st.checkbox(
+        "User Data Rights: Self-serve local telemetry deletion available in one click.",
+        value=True,
+        disabled=True,
+    )
 
 render_trust_footer()
