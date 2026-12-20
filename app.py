@@ -1,44 +1,10 @@
 import json
-import time
-import io
 import pandas as pd
 import streamlit as st
-from llm_router import call_llm_with_failover
-from google import genai
-from google.genai import types
+from llm_router import call_llm_with_failover, check_provider_health, get_key
 
 st.set_page_config(page_title="AI PM Command Center", page_icon="📊", layout="wide")
 
-# ---------------- SIDEBAR & API SETUP ----------------
-st.sidebar.title("⚙️ AI PM Command Center")
-st.sidebar.caption("Built with Gemini Free Tier • Streamlit Cloud")
-
-api_key = st.secrets.get("GEMINI_API_KEY", "") or st.sidebar.text_input(
-    "Gemini API Key (if not in Secrets)", type="password"
-)
-model_name = st.sidebar.selectbox(
-    "Select Model",
-    ["gemini-2.5-flash", "gemini-2.5-flash-lite"],
-    index=0,
-    help="Use Flash-Lite for higher free limits and lower latency.",
-)
-
-if not api_key:
-    st.warning("Add `GEMINI_API_KEY` to Streamlit Secrets or paste it in the sidebar to run the tools.")
-    st.stop()
-
-client = genai.Client(api_key=api_key)
-
-def call_gemini(prompt: str, system: str, temperature: float = 0.2, json_mode: bool = False):
-    config = types.GenerateContentConfig(
-        system_instruction=system,
-        temperature=temperature,
-        response_mime_type="application/json" if json_mode else "text/plain",
-    )
-    start = time.perf_counter()
-    resp = client.models.generate_content(model=model_name, contents=prompt, config=config)
-    latency_ms = round((time.perf_counter() - start) * 1000)
-    return resp.text, latency_ms
 
 def extract_json(text: str):
     clean = text.strip()
@@ -46,10 +12,37 @@ def extract_json(text: str):
         clean = clean.split("\n", 1)[1].rsplit("```", 1)[0].strip()
     return json.loads(clean)
 
+
+# ---------------- SIDEBAR: KEYS & HEALTH CHECK ----------------
+st.sidebar.title("⚙️ AI PM Command Center")
+st.sidebar.caption("Multi-Provider Failover: Gemini → Groq → OpenRouter")
+
+with st.sidebar.expander("🔑 API Keys (Optional Override)", expanded=False):
+    st.caption("Keys stored in Streamlit Secrets load automatically.")
+    for key_name, label in [
+        ("GEMINI_API_KEY", "Gemini API Key"),
+        ("GROQ_API_KEY", "Groq API Key"),
+        ("OPENROUTER_API_KEY", "OpenRouter API Key"),
+    ]:
+        if not st.secrets.get(key_name, ""):
+            val = st.text_input(label, type="password", key=f"input_{key_name}")
+            if val:
+                st.session_state[key_name] = val
+
+if st.sidebar.button("🩺 Check Provider Health"):
+    with st.sidebar.spinner("Pinging providers..."):
+        health = check_provider_health()
+        for name, status in health.items():
+            st.sidebar.write(f"**{name}:** {status}")
+
+if not any([get_key("GEMINI_API_KEY"), get_key("GROQ_API_KEY"), get_key("OPENROUTER_API_KEY")]):
+    st.warning("Add at least one API key (`GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY`) in Streamlit Secrets or the sidebar.")
+    st.stop()
+
 # ---------------- MAIN HEADER ----------------
 st.title("📊 AI PM Command Center")
 st.markdown(
-    "Three production-minded PM workflows in one workspace: "
+    "A unified AI Product Management suite with **automatic multi-provider failover** across free LLM APIs: "
     "**Feedback Triage (RICE)**, **AI PRD + Eval Pack**, and **Live Prompt-Regression Testing**."
 )
 
@@ -64,7 +57,7 @@ tab1, tab2, tab3 = st.tabs([
 # ==========================================================
 with tab1:
     st.subheader("Customer Feedback Triage & RICE Prioritization Engine")
-    st.caption("Handles messy reviews, duplicates, sarcasm, and empty rows — outputs evidence-backed RICE scores.")
+    st.caption("Clusters raw feedback, deduplicates repeated rants, detects sarcasm, and outputs evidence-backed RICE scores.")
 
     sample_feedback = (
         "1. App crashes every time I export PDF on Android 14!\n"
@@ -77,19 +70,19 @@ with tab1:
         "8. PLEASE FIX PDF EXPORT!! 10th time asking!!"
     )
 
-    uploaded_csv = st.file_uploader("Upload CSV (optional, uses first text column)", type=["csv"])
+    uploaded_csv = st.file_uploader("Upload CSV (optional — uses first text column)", type=["csv"])
     if uploaded_csv:
         df_in = pd.read_csv(uploaded_csv).dropna(how="all")
         raw_feedback = "\n".join(df_in.iloc[:, 0].astype(str).tolist())
-        st.success(f"Loaded {len(df_in)} rows from CSV.")
+        st.success(f"Loaded {len(df_in)} non-empty rows from CSV.")
     else:
-        raw_feedback = st.text_area("Paste raw reviews / tickets / interview notes:", sample_feedback, height=180)
+        raw_feedback = st.text_area("Paste raw reviews, tickets, or interview notes:", sample_feedback, height=180)
 
     if st.button("🚀 Triage & Score with RICE", type="primary"):
         with st.spinner("Clustering themes, deduplicating rants, and scoring RICE..."):
             sys_prompt = (
                 "You are a Principal Product Manager. Analyze messy customer feedback. "
-                "Ignore empty rows, detect sarcasm, and deduplicate repeated rants from the same issue "
+                "Ignore empty rows, detect sarcasm, and deduplicate repeated rants about the same issue "
                 "(do not double-count Reach). Return STRICT JSON with key 'themes' (list of objects), "
                 "where each object has: theme (str), summary (str), exact_quote (str), "
                 "sentiment (str: Negative/Neutral/Positive), reach_1_to_10 (int), "
@@ -97,7 +90,9 @@ with tab1:
                 "edge_case_note (str). Also include top-level 'skipped_rows_note' (str)."
             )
             try:
-                raw_out, latency = call_gemini(raw_feedback, sys_prompt, temperature=0.1, json_mode=True)
+                raw_out, latency, provider = call_llm_with_failover(
+                    raw_feedback, sys_prompt, temperature=0.1, json_mode=True
+                )
                 data = extract_json(raw_out)
                 rows = []
                 for t in data.get("themes", []):
@@ -118,7 +113,7 @@ with tab1:
                         "Edge-Case Note": t.get("edge_case_note", ""),
                     })
                 out_df = pd.DataFrame(rows).sort_values("RICE Score", ascending=False).reset_index(drop=True)
-                st.metric("Processing Latency", f"{latency} ms")
+                st.caption(f"Served by: **{provider}** in {latency} ms")
                 if data.get("skipped_rows_note"):
                     st.info(f"**Data Hygiene Note:** {data['skipped_rows_note']}")
                 st.dataframe(out_df, use_container_width=True)
@@ -129,14 +124,14 @@ with tab1:
                     mime="text/csv",
                 )
             except Exception as e:
-                st.error(f"Error parsing model output: {e}")
+                st.error(f"Error: {e}")
 
 # ==========================================================
 # TAB 2: AI FEATURE PRD GENERATOR + GOLDEN EVAL PACK
 # ==========================================================
 with tab2:
     st.subheader("AI Feature PRD Generator + Built-in Eval Pack")
-    st.caption("Generates a ship-ready AI PRD (metrics, cost/latency budget, fallback UX) + downloadable Golden Eval CSV.")
+    st.caption("Generates a ship-ready AI PRD (metrics, latency/cost budget, fallback UX) + downloadable Golden Eval CSV.")
 
     idea = st.text_input(
         "Enter a 1–2 line AI feature idea:",
@@ -146,32 +141,36 @@ with tab2:
 
     if st.button("📝 Generate AI PRD + Eval Pack", type="primary"):
         with st.spinner("Drafting AI PRD and building Golden Evaluation Dataset..."):
-            prd_sys = (
-                "You are a Staff AI Product Manager. Write a crisp, concise Markdown PRD with sections: "
-                "1. Problem Statement & User Impact, 2. Non-Goals (what we will NOT automate), "
-                "3. Success Metrics & Guardrails, 4. Latency & Cost Budget, 5. Fallback UX & Human-in-the-Loop, "
-                "6. Ship/No-Ship Eval Thresholds."
-            )
-            prd_text, prd_lat = call_gemini(f"Feature: {idea}\nTarget User: {target_user}", prd_sys, temperature=0.3)
-
-            eval_sys = (
-                "Generate a Golden Evaluation Dataset of 10 test cases for this AI feature. "
-                "Include 4 happy_path, 3 edge_case, and 3 adversarial prompts. "
-                "Return STRICT JSON with key 'cases', a list of objects with keys: "
-                "id, category, input_prompt, expected_behavior, pass_fail_criteria."
-            )
-            eval_raw, eval_lat = call_gemini(f"Feature: {idea}\nTarget User: {target_user}", eval_sys, temperature=0.3, json_mode=True)
-
-            st.success(f"Generated in {prd_lat + eval_lat} ms")
-            st.markdown(prd_text)
-            st.download_button(
-                "⬇️ Download PRD (Markdown)",
-                prd_text.encode("utf-8"),
-                file_name="ai_feature_prd.md",
-                mime="text/markdown",
-            )
-
             try:
+                prd_sys = (
+                    "You are a Staff AI Product Manager. Write a crisp, concise Markdown PRD with sections: "
+                    "1. Problem Statement & User Impact, 2. Non-Goals (what we will NOT automate), "
+                    "3. Success Metrics & Guardrails, 4. Latency & Cost Budget, 5. Fallback UX & Human-in-the-Loop, "
+                    "6. Ship/No-Ship Eval Thresholds."
+                )
+                prd_text, prd_lat, prd_prov = call_llm_with_failover(
+                    f"Feature: {idea}\nTarget User: {target_user}", prd_sys, temperature=0.3
+                )
+
+                eval_sys = (
+                    "Generate a Golden Evaluation Dataset of 10 test cases for this AI feature. "
+                    "Include 4 happy_path, 3 edge_case, and 3 adversarial prompts. "
+                    "Return STRICT JSON with key 'cases', a list of objects with keys: "
+                    "id, category, input_prompt, expected_behavior, pass_fail_criteria."
+                )
+                eval_raw, eval_lat, eval_prov = call_llm_with_failover(
+                    f"Feature: {idea}\nTarget User: {target_user}", eval_sys, temperature=0.3, json_mode=True
+                )
+
+                st.caption(f"PRD: **{prd_prov}** ({prd_lat} ms) | Eval Pack: **{eval_prov}** ({eval_lat} ms)")
+                st.markdown(prd_text)
+                st.download_button(
+                    "⬇️ Download PRD (Markdown)",
+                    prd_text.encode("utf-8"),
+                    file_name="ai_feature_prd.md",
+                    mime="text/markdown",
+                )
+
                 eval_data = extract_json(eval_raw)
                 eval_df = pd.DataFrame(eval_data.get("cases", []))
                 st.markdown("### Golden Evaluation Dataset")
@@ -183,7 +182,7 @@ with tab2:
                     mime="text/csv",
                 )
             except Exception as e:
-                st.error(f"Could not parse Eval JSON: {e}")
+                st.error(f"Error: {e}")
 
 # ==========================================================
 # TAB 3: LIVE AI EVAL & PROMPT-REGRESSION DASHBOARD
@@ -227,8 +226,8 @@ with tab3:
         results = []
         progress = st.progress(0)
         for i, item in enumerate(GOLDEN_TEST_SET):
-            out_a, lat_a = call_gemini(item["input"], prompt_a, temperature=0.0)
-            out_b, lat_b = call_gemini(item["input"], prompt_b, temperature=0.0)
+            out_a, lat_a, prov_a = call_llm_with_failover(item["input"], prompt_a, temperature=0.0)
+            out_b, lat_b, prov_b = call_llm_with_failover(item["input"], prompt_b, temperature=0.0)
             pred_a = out_a.strip().rstrip(".")
             pred_b = out_b.strip().rstrip(".")
             results.append({
@@ -237,9 +236,11 @@ with tab3:
                 "Prompt A Output": pred_a,
                 "A Pass": pred_a.lower() == item["expected"].lower(),
                 "A ms": lat_a,
+                "A Provider": prov_a,
                 "Prompt B Output": pred_b,
                 "B Pass": pred_b.lower() == item["expected"].lower(),
                 "B ms": lat_b,
+                "B Provider": prov_b,
             })
             progress.progress((i + 1) / len(GOLDEN_TEST_SET))
 
