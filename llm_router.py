@@ -1,13 +1,61 @@
+import os
 import time
 import requests
 import streamlit as st
-from google import genai
-from google.genai import types
 
 
 def get_key(name: str) -> str:
-    """Safely reads a key from Streamlit Secrets or session state."""
-    return st.secrets.get(name, "") or st.session_state.get(name, "")
+    """Safely reads an API key from session state, Streamlit Secrets, or env vars."""
+    if st.session_state.get(name):
+        return str(st.session_state[name]).strip()
+    try:
+        if name in st.secrets:
+            return str(st.secrets[name]).strip()
+    except Exception:
+        pass
+    return os.environ.get(name, "").strip()
+
+
+def _call_gemini_rest(api_key: str, prompt: str, system: str, temperature: float, json_mode: bool):
+    """Calls Gemini over pure HTTPS REST without the google-genai SDK."""
+    models_to_try = ["gemini-3.5-flash-lite", "gemini-3.8-flash", "gemini-2.5-flash"]
+    last_err = None
+
+    for model_id in models_to_try:
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_id}:generateContent"
+        gen_config = {"temperature": temperature}
+        if json_mode:
+            gen_config["responseMimeType"] = "application/json"
+
+        payload = {
+            "system_instruction": {"parts": [{"text": system}]},
+            "contents": [{"role": "user", "parts": [{"text": prompt}]}],
+            "generationConfig": gen_config,
+        }
+        start = time.perf_counter()
+        r = requests.post(
+            url,
+            headers={
+                "Content-Type": "application/json",
+                "x-goog-api-key": api_key,
+            },
+            json=payload,
+            timeout=35,
+        )
+        if r.status_code == 404:
+            last_err = f"{model_id} returned 404"
+            continue
+        r.raise_for_status()
+        data = r.json()
+        candidates = data.get("candidates", [])
+        if not candidates:
+            raise ValueError(f"No candidates returned from {model_id}")
+        parts = candidates[0].get("content", {}).get("parts", [])
+        text = "".join(p.get("text", "") for p in parts).strip()
+        latency = round((time.perf_counter() - start) * 1000)
+        return text, latency, f"Gemini REST ({model_id})"
+
+    raise RuntimeError(last_err or "No accessible Gemini model found for this key")
 
 
 def call_llm_with_failover(
@@ -17,10 +65,10 @@ def call_llm_with_failover(
     json_mode: bool = False,
 ):
     """
-    Automatic multi-provider failover router:
-    1. Google Gemini (gemini-3.5-flash-lite)
-    2. Hugging Face Inference Providers (router.huggingface.co)
-    3. OpenRouter (openrouter/free)
+    Zero-SDK Multi-Provider Failover Router:
+    1. Google Gemini REST API
+    2. Hugging Face Inference Router
+    3. OpenRouter Free Router
 
     Returns: (response_text, latency_ms, provider_used)
     """
@@ -28,78 +76,75 @@ def call_llm_with_failover(
     hf_token = get_key("HF_TOKEN")
     openrouter_key = get_key("OPENROUTER_API_KEY")
 
+    if not any([gemini_key, hf_token, openrouter_key]):
+        raise RuntimeError(
+            "No API keys configured. Add GEMINI_API_KEY, HF_TOKEN, or OPENROUTER_API_KEY in Secrets or Sidebar."
+        )
+
+    effective_system = (
+        f"{system}\nIMPORTANT: Return ONLY a valid raw JSON object with no markdown fences or extra prose."
+        if json_mode
+        else system
+    )
     errors = []
 
-    # 1. PRIMARY: Google Gemini
+    # 1. PRIMARY: Google Gemini REST
     if gemini_key:
         try:
-            client = genai.Client(api_key=gemini_key)
-            config = types.GenerateContentConfig(
-                system_instruction=system,
-                temperature=temperature,
-                response_mime_type="application/json" if json_mode else "text/plain",
-            )
-            start = time.perf_counter()
-            resp = client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents=prompt,
-                config=config,
-            )
-            latency = round((time.perf_counter() - start) * 1000)
-            return resp.text, latency, "Gemini (3.5 Flash-Lite)"
+            return _call_gemini_rest(gemini_key, prompt, effective_system, temperature, json_mode)
         except Exception as e:
             errors.append(f"Gemini: {e}")
 
     # 2. BACKUP 1: Hugging Face Inference Providers
     if hf_token:
-        try:
-            start = time.perf_counter()
-            payload = {
-                "model": "openai/gpt-oss-120b:cheapest",
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": temperature,
-            }
-            if json_mode:
-                payload["response_format"] = {"type": "json_object"}
-            r = requests.post(
-                "https://router.huggingface.co/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {hf_token}",
-                    "Content-Type": "application/json",
-                },
-                json=payload,
-                timeout=30,
-            )
-            r.raise_for_status()
-            text = r.json()["choices"][0]["message"]["content"]
-            latency = round((time.perf_counter() - start) * 1000)
-            return text, latency, "Hugging Face (GPT-OSS-120B)"
-        except Exception as e:
-            errors.append(f"Hugging Face: {e}")
+        for hf_model in ["openai/gpt-oss-120b:cheapest", "Qwen/Qwen2.5-72B-Instruct"]:
+            try:
+                start = time.perf_counter()
+                r = requests.post(
+                    "https://router.huggingface.co/v1/chat/completions",
+                    headers={
+                        "Authorization": f"Bearer {hf_token}",
+                        "Content-Type": "application/json",
+                    },
+                    json={
+                        "model": hf_model,
+                        "messages": [
+                            {"role": "system", "content": effective_system},
+                            {"role": "user", "content": prompt},
+                        ],
+                        "temperature": temperature,
+                    },
+                    timeout=35,
+                )
+                r.raise_for_status()
+                text = r.json()["choices"][0]["message"]["content"]
+                latency = round((time.perf_counter() - start) * 1000)
+                short_name = hf_model.split("/")[1].split(":")[0]
+                return text, latency, f"Hugging Face ({short_name})"
+            except Exception as e:
+                errors.append(f"HF ({hf_model}): {e}")
 
     # 3. BACKUP 2: OpenRouter Free Router
     if openrouter_key:
         try:
             start = time.perf_counter()
-            payload = {
-                "model": "openrouter/free",
-                "messages": [
-                    {"role": "system", "content": system},
-                    {"role": "user", "content": prompt},
-                ],
-                "temperature": temperature,
-            }
             r = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
                 headers={
                     "Authorization": f"Bearer {openrouter_key}",
                     "Content-Type": "application/json",
+                    "HTTP-Referer": "https://github.com/ai-pm-command-center",
+                    "X-Title": "AI PM Command Center",
                 },
-                json=payload,
-                timeout=30,
+                json={
+                    "model": "openrouter/free",
+                    "messages": [
+                        {"role": "system", "content": effective_system},
+                        {"role": "user", "content": prompt},
+                    ],
+                    "temperature": temperature,
+                },
+                timeout=35,
             )
             r.raise_for_status()
             text = r.json()["choices"][0]["message"]["content"]
@@ -108,16 +153,11 @@ def call_llm_with_failover(
         except Exception as e:
             errors.append(f"OpenRouter: {e}")
 
-    if not any([gemini_key, hf_token, openrouter_key]):
-        raise RuntimeError(
-            "No API keys found. Add at least one key in Streamlit Secrets or the sidebar."
-        )
-
-    raise RuntimeError("All configured LLM providers failed:\n" + "\n".join(errors))
+    raise RuntimeError("All configured providers failed:\n" + "\n".join(errors))
 
 
-def check_provider_health():
-    """Tests each configured key with a tiny ping and returns status dict."""
+def check_provider_health() -> dict:
+    """Runs lightweight REST health checks across all configured providers."""
     statuses = {}
     gemini_key = get_key("GEMINI_API_KEY")
     hf_token = get_key("HF_TOKEN")
@@ -125,61 +165,47 @@ def check_provider_health():
 
     if gemini_key:
         try:
-            client = genai.Client(api_key=gemini_key)
-            client.models.generate_content(
-                model="gemini-3.5-flash-lite",
-                contents="Reply with OK",
-            )
-            statuses["Gemini"] = "🟢 Online"
+            _, lat, prov = _call_gemini_rest(gemini_key, "Reply OK", "Be concise.", 0.0, False)
+            statuses["Gemini REST"] = f"Online ({lat} ms • {prov.split('(')[1].rstrip(')')})"
         except Exception:
-            statuses["Gemini"] = "🔴 Error / Rate Limited"
+            statuses["Gemini REST"] = "Error / Rate Limited"
     else:
-        statuses["Gemini"] = "⚪ Not Set"
+        statuses["Gemini REST"] = "Not Configured"
 
     if hf_token:
         try:
             r = requests.post(
                 "https://router.huggingface.co/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {hf_token}",
-                    "Content-Type": "application/json",
-                },
+                headers={"Authorization": f"Bearer {hf_token}", "Content-Type": "application/json"},
                 json={
                     "model": "openai/gpt-oss-120b:cheapest",
-                    "messages": [{"role": "user", "content": "Reply with OK"}],
+                    "messages": [{"role": "user", "content": "Reply OK"}],
                     "max_tokens": 5,
                 },
                 timeout=15,
             )
-            statuses["Hugging Face"] = (
-                "🟢 Online" if r.status_code == 200 else f"🔴 HTTP {r.status_code}"
-            )
+            statuses["Hugging Face"] = "Online" if r.status_code == 200 else f"HTTP {r.status_code}"
         except Exception:
-            statuses["Hugging Face"] = "🔴 Error"
+            statuses["Hugging Face"] = "Error"
     else:
-        statuses["Hugging Face"] = "⚪ Not Set"
+        statuses["Hugging Face"] = "Not Configured"
 
     if openrouter_key:
         try:
             r = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
-                headers={
-                    "Authorization": f"Bearer {openrouter_key}",
-                    "Content-Type": "application/json",
-                },
+                headers={"Authorization": f"Bearer {openrouter_key}", "Content-Type": "application/json"},
                 json={
                     "model": "openrouter/free",
-                    "messages": [{"role": "user", "content": "Reply with OK"}],
+                    "messages": [{"role": "user", "content": "Reply OK"}],
                     "max_tokens": 5,
                 },
                 timeout=15,
             )
-            statuses["OpenRouter"] = (
-                "🟢 Online" if r.status_code == 200 else f"🔴 HTTP {r.status_code}"
-            )
+            statuses["OpenRouter"] = "Online" if r.status_code == 200 else f"HTTP {r.status_code}"
         except Exception:
-            statuses["OpenRouter"] = "🔴 Error"
+            statuses["OpenRouter"] = "Error"
     else:
-        statuses["OpenRouter"] = "⚪ Not Set"
+        statuses["OpenRouter"] = "Not Configured"
 
     return statuses
