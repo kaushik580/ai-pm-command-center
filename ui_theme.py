@@ -403,4 +403,175 @@ def apply_modern_saas_theme():
       border-left: 3px solid var(--brand);
       background: #F8FAFC;
       padding: 8px 12px;
-      font-size: 0
+      font-size: 0.86rem;
+      color: var(--ink-secondary);
+      border-radius: 0 6px 6px 0;
+      margin-top: 6px;
+    }
+
+    .hygiene-tag {
+      font-size: 0.76rem;
+      color: var(--ink-muted);
+      margin-top: 6px;
+    }
+    </style>
+    """
+    st.markdown(css, unsafe_allow_html=True)
+
+
+def render_page_header(section: str, title: str, subtitle: str, active_providers: list):
+    esc_sec = html.escape(section)
+    esc_title = html.escape(title)
+    esc_sub = html.escape(subtitle)
+    if active_providers:
+        joined = ", ".join(active_providers)
+        label = html.escape(f"● {len(active_providers)} Failover API(s) Ready: {joined}")
+        pill = f"<div class='pill-online'>{label}</div>"
+    else:
+        pill = "<div class='pill-warn'>⚠ No API Key Configured</div>"
+
+    block = (
+        f"<div class='page-hdr'>"
+        f"<div><div class='breadcrumb'>{esc_sec}</div>"
+        f"<h1 class='page-title'>{esc_title}</h1>"
+        f"<div class='page-desc'>{esc_sub}</div></div>"
+        f"<div>{pill}</div>"
+        f"</div>"
+    )
+    st.markdown(block, unsafe_allow_html=True)
+
+
+def render_kpi_grid(cards: list):
+    boxes = []
+    for c in cards:
+        lbl = html.escape(str(c.get("label", "")))
+        val = html.escape(str(c.get("value", "")))
+        sub = html.escape(str(c.get("sub", "")))
+        boxes.append(
+            f"<div class='kpi-box'>"
+            f"<div class='kpi-lbl'>{lbl}</div>"
+            f"<div class='kpi-val'>{val}</div>"
+            f"<div class='kpi-meta'>{sub}</div>"
+            f"</div>"
+        )
+    joined_boxes = "".join(boxes)
+    st.markdown(f"<div class='kpi-row'>{joined_boxes}</div>", unsafe_allow_html=True)
+
+
+def render_empty_state(icon: str, title: str, subtitle: str):
+    esc_i = html.escape(icon)
+    esc_t = html.escape(title)
+    esc_s = html.escape(subtitle)
+    block = (
+        f"<div class='empty-box'>"
+        f"<div class='empty-icon'>{esc_i}</div>"
+        f"<div class='empty-title'>{esc_t}</div>"
+        f"<div class='empty-sub'>{esc_s}</div>"
+        f"</div>"
+    )
+    st.markdown(block, unsafe_allow_html=True)
+
+
+def render_rice_card(rank: int, row: dict, max_score: float):
+    score = float(row.get("RICE Score", 0))
+    pct = min(max(int((score / max(max_score, 0.1)) * 100), 6), 100)
+    if rank == 1 or score >= 12:
+        p_cls, p_txt = "b-p0", "P0 • Immediate"
+    elif rank <= 3 or score >= 5:
+        p_cls, p_txt = "b-p1", "P1 • Next Sprint"
+    else:
+        p_cls, p_txt = "b-p2", "P2 • Backlog"
+
+    theme = html.escape(str(row.get("Theme", "Untitled")))
+    quote = html.escape(str(row.get("Customer Quote Evidence", "")))
+    note = html.escape(str(row.get("Hygiene / Sarcasm Note", "")))
+    reach = html.escape(str(row.get("Reach (1-10)", "-")))
+    impact = html.escape(str(row.get("Impact (0.25-3x)", "-")))
+    conf = html.escape(str(row.get("Confidence %", "-")))
+    effort = html.escape(str(row.get("Effort (wks)", "-")))
+
+    note_html = f"<div class='hygiene-tag'>🛡️ <strong>Triage Note:</strong> {note}</div>" if note else ""
+
+    card = (
+        f"<div class='rice-card'>"
+        f"<div class='rice-top'>"
+        f"<div class='rice-title-grp'>"
+        f"<span class='rank-chip'>#{rank}</span>"
+        f"<span class='rice-name'>{theme}</span>"
+        f"<span class='badge {p_cls}'>{p_txt}</span>"
+        f"</div>"
+        f"<span class='score-pill'>RICE {score:.2f}</span>"
+        f"</div>"
+        f"<div class='bar-track'><div class='bar-fill' style='width:{pct}%;'></div></div>"
+        f"<div class='meta-grid'>"
+        f"<div class='meta-item'><span>Reach</span><strong>{reach} / 10</strong></div>"
+        f"<div class='meta-item'><span>Impact</span><strong>{impact}x</strong></div>"
+        f"<div class='meta-item'><span>Confidence</span><strong>{conf}%</strong></div>"
+        f"<div class='meta-item'><span>Effort</span><strong>{effort} wks</strong></div>"
+        f"</div>"
+        f"<div class='quote-box'>“{quote}”</div>"
+        f"{note_html}"
+        f"</div>"
+    )
+    st.markdown(card, unsafe_allow_html=True)
+
+
+def render_eval_case_card(case: dict):
+    cid = html.escape(str(case.get("id", "TC")))
+    cat_raw = str(case.get("category", "happy_path")).lower()
+    if "adversar" in cat_raw:
+        b_cls, b_lbl = "b-fail", "ADVERSARIAL"
+    elif "edge" in cat_raw:
+        b_cls, b_lbl = "b-edge", "EDGE CASE"
+    else:
+        b_cls, b_lbl = "b-pass", "HAPPY PATH"
+
+    inp = html.escape(str(case.get("input_prompt", "")))
+    exp = html.escape(str(case.get("expected_behavior", "")))
+    gate_raw = case.get("ship_gate_rule", case.get("pass_fail_criteria", ""))
+    gate = html.escape(str(gate_raw))
+
+    card = (
+        f"<div class='rice-card'>"
+        f"<div class='rice-top'>"
+        f"<div class='rice-title-grp'><span class='rank-chip'>{cid}</span>"
+        f"<span class='badge {b_cls}'>{b_lbl}</span></div>"
+        f"</div>"
+        f"<div style='font-size:0.88rem; margin-bottom:6px;'><strong>Input Prompt:</strong> {inp}</div>"
+        f"<div style='font-size:0.86rem; color:#475569; margin-bottom:6px;'><strong>Expected:</strong> {exp}</div>"
+        f"<div class='hygiene-tag'>✅ <strong>Ship Gate:</strong> {gate}</div>"
+        f"</div>"
+    )
+    st.markdown(card, unsafe_allow_html=True)
+
+
+def render_regression_row(idx: int, row: dict):
+    b_pass = bool(row.get("B Pass"))
+    a_pass = bool(row.get("A Pass"))
+    b_cls, b_txt = ("b-pass", "PASS") if b_pass else ("b-fail", "FAIL")
+    a_cls, a_txt = ("b-pass", "A: PASS") if a_pass else ("b-fail", "A: FAIL")
+
+    ticket = html.escape(str(row.get("Ticket Input", "")))
+    expected = html.escape(str(row.get("Expected", "")))
+    out_a = html.escape(str(row.get("Prompt A", "")))
+    out_b = html.escape(str(row.get("Prompt B", "")))
+    ms_b = html.escape(str(row.get("B (ms)", "")))
+
+    card = (
+        f"<div class='rice-card' style='padding:12px 16px; margin-bottom:8px;'>"
+        f"<div class='rice-top' style='margin-bottom:6px;'>"
+        f"<div class='rice-title-grp'><span class='rank-chip'>#{idx}</span>"
+        f"<span style='font-size:0.9rem; font-weight:600; color:#0F172A;'>{ticket}</span></div>"
+        f"<div class='rice-title-grp'>"
+        f"<span class='badge {a_cls}'>{a_txt}</span>"
+        f"<span class='badge {b_cls}'>Candidate B: {b_txt}</span>"
+        f"</div></div>"
+        f"<div style='font-size:0.82rem; color:#475569; display:flex; flex-wrap:wrap; gap:16px;'>"
+        f"<span><strong>Expected:</strong> {expected}</span>"
+        f"<span><strong>Baseline A:</strong> {out_a}</span>"
+        f"<span><strong>Candidate B:</strong> {out_b} ({ms_b} ms)</span>"
+        f"</div></div>"
+    )
+    st.markdown(card, unsafe_allow_html=True)
+
+# --- END OF FILE ---
