@@ -15,13 +15,13 @@ def extract_json(text: str):
 
 # ---------------- SIDEBAR: KEYS & HEALTH CHECK ----------------
 st.sidebar.title("⚙️ AI PM Command Center")
-st.sidebar.caption("Multi-Provider Failover: Gemini → Groq → OpenRouter")
+st.sidebar.caption("Multi-Provider Failover: Gemini → Hugging Face → OpenRouter")
 
 with st.sidebar.expander("🔑 API Keys (Optional Override)", expanded=False):
     st.caption("Keys stored in Streamlit Secrets load automatically.")
     for key_name, label in [
         ("GEMINI_API_KEY", "Gemini API Key"),
-        ("GROQ_API_KEY", "Groq API Key"),
+        ("HF_TOKEN", "Hugging Face Token"),
         ("OPENROUTER_API_KEY", "OpenRouter API Key"),
     ]:
         if not st.secrets.get(key_name, ""):
@@ -35,8 +35,11 @@ if st.sidebar.button("🩺 Check Provider Health"):
         for name, status in health.items():
             st.sidebar.write(f"**{name}:** {status}")
 
-if not any([get_key("GEMINI_API_KEY"), get_key("GROQ_API_KEY"), get_key("OPENROUTER_API_KEY")]):
-    st.warning("Add at least one API key (`GEMINI_API_KEY`, `GROQ_API_KEY`, or `OPENROUTER_API_KEY`) in Streamlit Secrets or the sidebar.")
+if not any([get_key("GEMINI_API_KEY"), get_key("HF_TOKEN"), get_key("OPENROUTER_API_KEY")]):
+    st.warning(
+        "Add at least one API key (`GEMINI_API_KEY`, `HF_TOKEN`, or `OPENROUTER_API_KEY`) "
+        "in Streamlit Secrets or the sidebar."
+    )
     st.stop()
 
 # ---------------- MAIN HEADER ----------------
@@ -57,7 +60,10 @@ tab1, tab2, tab3 = st.tabs([
 # ==========================================================
 with tab1:
     st.subheader("Customer Feedback Triage & RICE Prioritization Engine")
-    st.caption("Clusters raw feedback, deduplicates repeated rants, detects sarcasm, and outputs evidence-backed RICE scores.")
+    st.caption(
+        "Clusters raw feedback, deduplicates repeated rants, detects sarcasm, "
+        "and outputs evidence-backed RICE scores."
+    )
 
     sample_feedback = (
         "1. App crashes every time I export PDF on Android 14!\n"
@@ -70,13 +76,17 @@ with tab1:
         "8. PLEASE FIX PDF EXPORT!! 10th time asking!!"
     )
 
-    uploaded_csv = st.file_uploader("Upload CSV (optional — uses first text column)", type=["csv"])
+    uploaded_csv = st.file_uploader(
+        "Upload CSV (optional — uses first text column)", type=["csv"]
+    )
     if uploaded_csv:
         df_in = pd.read_csv(uploaded_csv).dropna(how="all")
         raw_feedback = "\n".join(df_in.iloc[:, 0].astype(str).tolist())
         st.success(f"Loaded {len(df_in)} non-empty rows from CSV.")
     else:
-        raw_feedback = st.text_area("Paste raw reviews, tickets, or interview notes:", sample_feedback, height=180)
+        raw_feedback = st.text_area(
+            "Paste raw reviews, tickets, or interview notes:", sample_feedback, height=180
+        )
 
     if st.button("🚀 Triage & Score with RICE", type="primary"):
         with st.spinner("Clustering themes, deduplicating rants, and scoring RICE..."):
@@ -98,7 +108,11 @@ with tab1:
                 for t in data.get("themes", []):
                     effort = max(float(t.get("effort_weeks", 1)), 0.25)
                     rice = round(
-                        (float(t["reach_1_to_10"]) * float(t["impact_0_25_to_3"]) * (float(t["confidence_pct"]) / 100))
+                        (
+                            float(t["reach_1_to_10"])
+                            * float(t["impact_0_25_to_3"])
+                            * (float(t["confidence_pct"]) / 100)
+                        )
                         / effort,
                         2,
                     )
@@ -112,7 +126,11 @@ with tab1:
                         "Exact Quote Evidence": t["exact_quote"],
                         "Edge-Case Note": t.get("edge_case_note", ""),
                     })
-                out_df = pd.DataFrame(rows).sort_values("RICE Score", ascending=False).reset_index(drop=True)
+                out_df = (
+                    pd.DataFrame(rows)
+                    .sort_values("RICE Score", ascending=False)
+                    .reset_index(drop=True)
+                )
                 st.caption(f"Served by: **{provider}** in {latency} ms")
                 if data.get("skipped_rows_note"):
                     st.info(f"**Data Hygiene Note:** {data['skipped_rows_note']}")
@@ -131,13 +149,18 @@ with tab1:
 # ==========================================================
 with tab2:
     st.subheader("AI Feature PRD Generator + Built-in Eval Pack")
-    st.caption("Generates a ship-ready AI PRD (metrics, latency/cost budget, fallback UX) + downloadable Golden Eval CSV.")
+    st.caption(
+        "Generates a ship-ready AI PRD (metrics, latency/cost budget, fallback UX) "
+        "+ downloadable Golden Eval CSV."
+    )
 
     idea = st.text_input(
         "Enter a 1–2 line AI feature idea:",
         "Auto-draft empathetic replies for B2B customer support agents inside Zendesk.",
     )
-    target_user = st.text_input("Target User / Segment:", "Tier-1 support agents handling 60+ tickets/day")
+    target_user = st.text_input(
+        "Target User / Segment:", "Tier-1 support agents handling 60+ tickets/day"
+    )
 
     if st.button("📝 Generate AI PRD + Eval Pack", type="primary"):
         with st.spinner("Drafting AI PRD and building Golden Evaluation Dataset..."):
@@ -159,10 +182,15 @@ with tab2:
                     "id, category, input_prompt, expected_behavior, pass_fail_criteria."
                 )
                 eval_raw, eval_lat, eval_prov = call_llm_with_failover(
-                    f"Feature: {idea}\nTarget User: {target_user}", eval_sys, temperature=0.3, json_mode=True
+                    f"Feature: {idea}\nTarget User: {target_user}",
+                    eval_sys,
+                    temperature=0.3,
+                    json_mode=True,
                 )
 
-                st.caption(f"PRD: **{prd_prov}** ({prd_lat} ms) | Eval Pack: **{eval_prov}** ({eval_lat} ms)")
+                st.caption(
+                    f"PRD: **{prd_prov}** ({prd_lat} ms) | Eval Pack: **{eval_prov}** ({eval_lat} ms)"
+                )
                 st.markdown(prd_text)
                 st.download_button(
                     "⬇️ Download PRD (Markdown)",
@@ -189,7 +217,10 @@ with tab2:
 # ==========================================================
 with tab3:
     st.subheader("Live AI Eval & Prompt-Regression Dashboard")
-    st.caption("Compare Prompt A vs. Prompt B on a golden support-triage dataset with pass rates, latency & failure modes.")
+    st.caption(
+        "Compare Prompt A vs. Prompt B on a golden support-triage dataset "
+        "with pass rates, latency & failure modes."
+    )
 
     GOLDEN_TEST_SET = [
         {"input": "My card was charged twice for order #9912!", "expected": "Billing"},
@@ -220,14 +251,20 @@ with tab3:
             height=100,
         )
 
-    est_cost_per_1k = st.number_input("Est. Cost per 1K requests ($) for budgeting:", value=0.10, step=0.05)
+    est_cost_per_1k = st.number_input(
+        "Est. Cost per 1K requests ($) for budgeting:", value=0.10, step=0.05
+    )
 
     if st.button("🧪 Run Live Eval Comparison", type="primary"):
         results = []
         progress = st.progress(0)
         for i, item in enumerate(GOLDEN_TEST_SET):
-            out_a, lat_a, prov_a = call_llm_with_failover(item["input"], prompt_a, temperature=0.0)
-            out_b, lat_b, prov_b = call_llm_with_failover(item["input"], prompt_b, temperature=0.0)
+            out_a, lat_a, prov_a = call_llm_with_failover(
+                item["input"], prompt_a, temperature=0.0
+            )
+            out_b, lat_b, prov_b = call_llm_with_failover(
+                item["input"], prompt_b, temperature=0.0
+            )
             pred_a = out_a.strip().rstrip(".")
             pred_b = out_b.strip().rstrip(".")
             results.append({
@@ -261,7 +298,12 @@ with tab3:
 
         failures_b = res_df[~res_df["B Pass"]]
         if len(failures_b) > 0:
-            st.warning(f"**Top Failure Modes (Prompt B):** {len(failures_b)} missed case(s) shown below.")
-            st.dataframe(failures_b[["Ticket", "Expected", "Prompt B Output"]], use_container_width=True)
+            st.warning(
+                f"**Top Failure Modes (Prompt B):** {len(failures_b)} missed case(s) shown below."
+            )
+            st.dataframe(
+                failures_b[["Ticket", "Expected", "Prompt B Output"]],
+                use_container_width=True,
+            )
         else:
             st.success("Prompt B passed 100% of the golden dataset!")
