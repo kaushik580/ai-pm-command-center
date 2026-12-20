@@ -1,4 +1,7 @@
-streamlit
-google-genai
-pandas
-requests
+ai-pm-command-center/
+├── requirements.txt
+├── llm_router.py
+├── ui_theme.py
+├── app.py
+├── AGENTS.md
+└── README.md
