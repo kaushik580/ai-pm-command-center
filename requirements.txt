@@ -1,7 +1,3 @@
-ai-pm-command-center/
-├── requirements.txt
-├── llm_router.py
-├── ui_theme.py
-├── app.py
-├── AGENTS.md
-└── README.md
+streamlit>=1.38.0
+pandas>=2.0.0
+requests>=2.31.0
