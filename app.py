@@ -3,6 +3,7 @@ import time
 import io
 import pandas as pd
 import streamlit as st
+from llm_router import call_llm_with_failover
 from google import genai
 from google.genai import types
 
