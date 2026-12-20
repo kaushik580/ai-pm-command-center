@@ -19,18 +19,18 @@ def call_llm_with_failover(
     """
     Automatic multi-provider failover router:
     1. Google Gemini (gemini-3.5-flash-lite)
-    2. Groq (openai/gpt-oss-120b)
+    2. Hugging Face Inference Providers (router.huggingface.co)
     3. OpenRouter (openrouter/free)
 
     Returns: (response_text, latency_ms, provider_used)
     """
     gemini_key = get_key("GEMINI_API_KEY")
-    groq_key = get_key("GROQ_API_KEY")
+    hf_token = get_key("HF_TOKEN")
     openrouter_key = get_key("OPENROUTER_API_KEY")
 
     errors = []
 
-    # 1. PRIMARY: Google Gemini (3.5 Flash-Lite)
+    # 1. PRIMARY: Google Gemini
     if gemini_key:
         try:
             client = genai.Client(api_key=gemini_key)
@@ -50,12 +50,12 @@ def call_llm_with_failover(
         except Exception as e:
             errors.append(f"Gemini: {e}")
 
-    # 2. BACKUP 1: Groq
-    if groq_key:
+    # 2. BACKUP 1: Hugging Face Inference Providers
+    if hf_token:
         try:
             start = time.perf_counter()
             payload = {
-                "model": "openai/gpt-oss-120b",
+                "model": "openai/gpt-oss-120b:cheapest",
                 "messages": [
                     {"role": "system", "content": system},
                     {"role": "user", "content": prompt},
@@ -65,9 +65,9 @@ def call_llm_with_failover(
             if json_mode:
                 payload["response_format"] = {"type": "json_object"}
             r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
+                "https://router.huggingface.co/v1/chat/completions",
                 headers={
-                    "Authorization": f"Bearer {groq_key}",
+                    "Authorization": f"Bearer {hf_token}",
                     "Content-Type": "application/json",
                 },
                 json=payload,
@@ -76,9 +76,9 @@ def call_llm_with_failover(
             r.raise_for_status()
             text = r.json()["choices"][0]["message"]["content"]
             latency = round((time.perf_counter() - start) * 1000)
-            return text, latency, "Groq (GPT-OSS-120B)"
+            return text, latency, "Hugging Face (GPT-OSS-120B)"
         except Exception as e:
-            errors.append(f"Groq: {e}")
+            errors.append(f"Hugging Face: {e}")
 
     # 3. BACKUP 2: OpenRouter Free Router
     if openrouter_key:
@@ -108,8 +108,10 @@ def call_llm_with_failover(
         except Exception as e:
             errors.append(f"OpenRouter: {e}")
 
-    if not any([gemini_key, groq_key, openrouter_key]):
-        raise RuntimeError("No API keys found. Add at least one key in Streamlit Secrets or the sidebar.")
+    if not any([gemini_key, hf_token, openrouter_key]):
+        raise RuntimeError(
+            "No API keys found. Add at least one key in Streamlit Secrets or the sidebar."
+        )
 
     raise RuntimeError("All configured LLM providers failed:\n" + "\n".join(errors))
 
@@ -118,7 +120,7 @@ def check_provider_health():
     """Tests each configured key with a tiny ping and returns status dict."""
     statuses = {}
     gemini_key = get_key("GEMINI_API_KEY")
-    groq_key = get_key("GROQ_API_KEY")
+    hf_token = get_key("HF_TOKEN")
     openrouter_key = get_key("OPENROUTER_API_KEY")
 
     if gemini_key:
@@ -134,29 +136,37 @@ def check_provider_health():
     else:
         statuses["Gemini"] = "⚪ Not Set"
 
-    if groq_key:
+    if hf_token:
         try:
             r = requests.post(
-                "https://api.groq.com/openai/v1/chat/completions",
-                headers={"Authorization": f"Bearer {groq_key}", "Content-Type": "application/json"},
+                "https://router.huggingface.co/v1/chat/completions",
+                headers={
+                    "Authorization": f"Bearer {hf_token}",
+                    "Content-Type": "application/json",
+                },
                 json={
-                    "model": "openai/gpt-oss-120b",
+                    "model": "openai/gpt-oss-120b:cheapest",
                     "messages": [{"role": "user", "content": "Reply with OK"}],
                     "max_tokens": 5,
                 },
                 timeout=15,
             )
-            statuses["Groq"] = "🟢 Online" if r.status_code == 200 else f"🔴 HTTP {r.status_code}"
+            statuses["Hugging Face"] = (
+                "🟢 Online" if r.status_code == 200 else f"🔴 HTTP {r.status_code}"
+            )
         except Exception:
-            statuses["Groq"] = "🔴 Error"
+            statuses["Hugging Face"] = "🔴 Error"
     else:
-        statuses["Groq"] = "⚪ Not Set"
+        statuses["Hugging Face"] = "⚪ Not Set"
 
     if openrouter_key:
         try:
             r = requests.post(
                 "https://openrouter.ai/api/v1/chat/completions",
-                headers={"Authorization": f"Bearer {openrouter_key}", "Content-Type": "application/json"},
+                headers={
+                    "Authorization": f"Bearer {openrouter_key}",
+                    "Content-Type": "application/json",
+                },
                 json={
                     "model": "openrouter/free",
                     "messages": [{"role": "user", "content": "Reply with OK"}],
@@ -164,7 +174,9 @@ def check_provider_health():
                 },
                 timeout=15,
             )
-            statuses["OpenRouter"] = "🟢 Online" if r.status_code == 200 else f"🔴 HTTP {r.status_code}"
+            statuses["OpenRouter"] = (
+                "🟢 Online" if r.status_code == 200 else f"🔴 HTTP {r.status_code}"
+            )
         except Exception:
             statuses["OpenRouter"] = "🔴 Error"
     else:
